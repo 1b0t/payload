@@ -11,7 +11,7 @@ import type { DefaultDocumentIDType } from '../../index.js'
 import type { AllOperations, JsonObject, PayloadRequest } from '../../types/index.js'
 
 import { type Field, tabHasName } from '../../fields/config/types.js'
-import { markRecursiveBlockBoundary } from '../sanitizePermissions.js'
+import { markRecursiveBlockBoundary, markSharedPermissionNode } from '../sanitizePermissions.js'
 
 const isThenable = (value: unknown): value is Promise<unknown> =>
   value != null && typeof (value as { then?: unknown }).then === 'function'
@@ -421,6 +421,8 @@ export const populateFieldPermissions = ({
           const cacheKey = `${inheritedKey}|${getActiveBoundaryKey({ activeBlocks, block, blockPermissionCache, req })}`
           const cached = blockPermissionCache.permissions.get(block)?.get(cacheKey)
           if (cached) {
+            // It now occurs in more than one place: sanitizing must handle it once
+            markSharedPermissionNode(cached)
             blocksPermissions[block.slug] = cached
             continue
           }

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { CollectionPermission, Permissions } from '../auth/types.js'
 
-import { sanitizePermissions } from './sanitizePermissions.js'
+import { markSharedPermissionNode, sanitizePermissions } from './sanitizePermissions.js'
 
 /* eslint-disable perfectionist/sort-objects */
 describe('recursivelySanitizePermissions', () => {
@@ -1609,6 +1609,65 @@ describe('sanitizePermissions', () => {
     })
     expect(permissions).toEqual(before)
     expect(sanitizePermissions(permissions)).toEqual(sanitized)
+  })
+
+  it('should sanitize a marked shared block node once and keep it shared in the result', () => {
+    const block = {
+      create: { permission: false },
+      read: { permission: true },
+      update: { permission: false },
+      fields: {
+        title: {
+          create: { permission: false },
+          read: { permission: false },
+          update: { permission: true },
+        },
+      },
+    }
+    markSharedPermissionNode(block)
+    const entity = (): CollectionPermission => ({
+      create: { permission: false },
+      delete: { permission: false },
+      read: { permission: true },
+      update: { permission: false },
+      fields: {
+        layout: {
+          create: { permission: false },
+          read: { permission: true },
+          update: { permission: false },
+          blocks: { article: block },
+        },
+      },
+    })
+    const permissions: Permissions = {
+      canAccessAdmin: true,
+      collections: { first: entity(), second: entity() },
+      globals: {},
+    }
+    const expectedEntity = {
+      read: true,
+      fields: {
+        layout: {
+          read: true,
+          blocks: { article: { read: true, fields: { title: { update: true } } } },
+        },
+      },
+    }
+    const before = structuredClone(permissions)
+    const sanitized = sanitizePermissions(permissions) as any
+
+    expect(sanitized).toEqual({
+      canAccessAdmin: true,
+      collections: { first: expectedEntity, second: expectedEntity },
+    })
+    expect(sanitized.collections.first.fields.layout.blocks.article).toBe(
+      sanitized.collections.second.fields.layout.blocks.article,
+    )
+    // Plain objects only: React rejects symbol properties on client component props
+    expect(
+      Object.getOwnPropertySymbols(sanitized.collections.first.fields.layout.blocks.article),
+    ).toEqual([])
+    expect(permissions).toEqual(before)
   })
 
   it('should return nothing for unauthenticated user', () => {

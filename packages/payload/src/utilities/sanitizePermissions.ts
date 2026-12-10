@@ -32,9 +32,22 @@ export const markRecursiveBlockBoundary = ({
   return fields
 }
 
+// Block permission subtrees that `populateFieldPermissions` reuses in more than one place, and
+// their copies. Only these nodes need identity tracking while copying, sanitizing and cleaning.
+// Tracking every node makes large permission trees without reused blocks about twice as slow to
+// sanitize. A WeakSet rather than a marker property, so permission objects stay plain objects
+// (React warns about symbol properties on objects passed to client components).
+const sharedPermissionNodes = new WeakSet<object>()
+
+const isSharedPermissionNode = (node: object): boolean => sharedPermissionNodes.has(node)
+
+export const markSharedPermissionNode = (node: object): void => {
+  sharedPermissionNodes.add(node)
+}
+
 /**
- * Block subtrees can be shared between occurrences. Sanitizing mutates a node, so each node is
- * sanitized once and later occurrences reuse its result instead of re-reading the mutated node.
+ * Block subtrees can be shared between occurrences. Sanitizing mutates a node, so each shared node
+ * is sanitized once and later occurrences reuse its result instead of re-reading the mutated node.
  */
 type SanitizedNodes = WeakMap<object, boolean>
 
@@ -45,7 +58,8 @@ function checkAndSanitizeFieldsPermssions({
   data: FieldsPermissions
   sanitizedNodes: SanitizedNodes
 }): boolean {
-  const sanitized = sanitizedNodes.get(data)
+  const isShared = isSharedPermissionNode(data)
+  const sanitized = isShared ? sanitizedNodes.get(data) : undefined
   if (sanitized !== undefined) {
     return sanitized
   }
@@ -63,7 +77,9 @@ function checkAndSanitizeFieldsPermssions({
     }
   }
 
-  sanitizedNodes.set(data, allFieldPermissionsTrue)
+  if (isShared) {
+    sanitizedNodes.set(data, allFieldPermissionsTrue)
+  }
   // If all values are true or it's an empty object, return true
   return allFieldPermissionsTrue
 }
@@ -78,7 +94,8 @@ function checkAndSanitizeBlockPermissions({
   block: Record<string, any>
   sanitizedNodes: SanitizedNodes
 }): boolean {
-  const sanitized = sanitizedNodes.get(block)
+  const isShared = isSharedPermissionNode(block)
+  const sanitized = isShared ? sanitizedNodes.get(block) : undefined
   if (sanitized !== undefined) {
     return sanitized
   }
@@ -131,7 +148,9 @@ function checkAndSanitizeBlockPermissions({
     }
   }
 
-  sanitizedNodes.set(block, blockPermissions)
+  if (isShared) {
+    sanitizedNodes.set(block, blockPermissions)
+  }
   return blockPermissions
 }
 
@@ -147,7 +166,8 @@ function checkAndSanitizePermissions({
   sanitizedNodes: SanitizedNodes
 }): boolean {
   const data = _data as Record<string, any>
-  const sanitized = sanitizedNodes.get(data)
+  const isShared = isSharedPermissionNode(data)
+  const sanitized = isShared ? sanitizedNodes.get(data) : undefined
   if (sanitized !== undefined) {
     return sanitized
   }
@@ -223,7 +243,9 @@ function checkAndSanitizePermissions({
   }
 
   const result = fieldsPermissions && blocksPermissions && otherPermissions
-  sanitizedNodes.set(data, result)
+  if (isShared) {
+    sanitizedNodes.set(data, result)
+  }
   // If all values are true or it's an empty object, return true
   return result
 }
@@ -249,10 +271,12 @@ function cleanEmptyObjects({
   obj: any
   recursiveBlockBoundaries: Record<string, unknown>[]
 }): Record<string, unknown> {
-  if (cleaned.has(obj)) {
-    return obj
+  if (isSharedPermissionNode(obj)) {
+    if (cleaned.has(obj)) {
+      return obj
+    }
+    cleaned.add(obj)
   }
-  cleaned.add(obj)
 
   if (Object.hasOwn(obj, recursiveBlockBoundaryKey)) {
     recursiveBlockBoundaries.push(obj)
@@ -276,16 +300,20 @@ function cleanEmptyObjects({
 
 /**
  * Deep copies permissions like `deepCopyObject`, but keeps shared nodes shared, so the copy is
- * as large as the input graph rather than every path through it.
+ * as large as the input graph rather than every path through it. Other nodes are copied per
+ * occurrence, like `deepCopyObject` does.
  */
 function copyPermissions<T>({ copies, value }: { copies: WeakMap<object, unknown>; value: T }): T {
   if (typeof value !== 'object' || value === null) {
     return value
   }
 
-  const existing = copies.get(value)
-  if (existing !== undefined) {
-    return existing as T
+  const isShared = isSharedPermissionNode(value)
+  if (isShared) {
+    const existing = copies.get(value)
+    if (existing !== undefined) {
+      return existing as T
+    }
   }
 
   const prototype = Object.getPrototypeOf(value)
@@ -293,13 +321,17 @@ function copyPermissions<T>({ copies, value }: { copies: WeakMap<object, unknown
     // e.g. a Date or Buffer in a where constraint. Copied as a nested value, which is where
     // `deepCopyObject` handles buffers and other built-ins.
     const copy = deepCopyObject({ value }).value
-    copies.set(value, copy)
+    if (isShared) {
+      copies.set(value, copy)
+    }
     return copy
   }
 
   if (Array.isArray(value)) {
     const copy: unknown[] = new Array(value.length)
-    copies.set(value, copy)
+    if (isShared) {
+      copies.set(value, copy)
+    }
     for (const key of Object.keys(value)) {
       const index = Number(key)
       copy[index] = copyPermissions({ copies, value: value[index] })
@@ -309,8 +341,16 @@ function copyPermissions<T>({ copies, value }: { copies: WeakMap<object, unknown
   }
 
   const copy: Record<string, unknown> = {}
-  copies.set(value, copy)
-  for (const [key, item] of Object.entries(value)) {
+  if (isShared) {
+    copies.set(value, copy)
+    markSharedPermissionNode(copy)
+  }
+  // `for...in` instead of `Object.entries`, which allocates an array per node
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) {
+      continue
+    }
+    const item = (value as Record<string, unknown>)[key]
     // `setClonedValue` keeps a `__proto__` key as an own property instead of setting the prototype
     setClonedValue({ key, target: copy, value: copyPermissions({ copies, value: item }) })
   }
